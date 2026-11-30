@@ -122,4 +122,21 @@ public class RedisStorage {
 
         return true;
     }
+    public void cleanupExpiredKeys() {
+
+    System.out.println("Running background cleanup...");
+
+    storage.forEach((key, entry) -> {
+
+        if (entry.isExpired()) {
+
+            if (storage.remove(key, entry)) {
+                System.out.println(
+                    "Background cleanup removed: " + key
+                );
+            }
+        }
+
+    });
+}
 }
