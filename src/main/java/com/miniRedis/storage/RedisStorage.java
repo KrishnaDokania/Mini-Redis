@@ -139,4 +139,29 @@ public class RedisStorage {
 
     });
 }
+// SAVE DATA
+public void saveToDisk() {
+
+    RDBPersistence persistence = new RDBPersistence();
+
+    try {
+        persistence.save(storage);
+        System.out.println("Redis snapshot saved successfully.");
+    } catch (Exception e) {
+        System.out.println("Snapshot save failed: " + e.getMessage());
+    }
+}
+
+// LOAD DATA
+public void loadFromDisk() {
+
+    RDBPersistence persistence = new RDBPersistence();
+
+    try {
+        persistence.load(storage);
+        System.out.println("Redis snapshot loaded successfully.");
+    } catch (Exception e) {
+        System.out.println("Snapshot load failed: " + e.getMessage());
+    }
+}
 }
