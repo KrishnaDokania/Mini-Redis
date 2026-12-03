@@ -1,29 +1,32 @@
 
+
 package com.miniRedis.storage;
 
 import com.miniRedis.model.RedisEntry;
 
 import java.io.*;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.CRC32;
 
 public class RDBPersistence {
 
     private static final String FILE_NAME = "dump.rdb";
+    private static final String TEMP_FILE = "dump.rdb.tmp";
+    private static final String HEADER = "MINIREDIS_RDB";
 
+    // SAVE SNAPSHOT
     public void save(Map<String, RedisEntry> data)
             throws IOException {
 
-        File tempFile = new File(FILE_NAME + ".tmp");
+        ByteArrayOutputStream byteOutput =
+                new ByteArrayOutputStream();
 
         try (DataOutputStream output =
-                     new DataOutputStream(
-                             new BufferedOutputStream(
-                                     new FileOutputStream(tempFile)))) {
+                     new DataOutputStream(byteOutput)) {
 
-            // Write file header
-            output.writeUTF("MINIREDIS_RDB");
+            output.writeUTF(HEADER);
 
-            // Count non-expired entries
             int count = 0;
 
             for (RedisEntry entry : data.values()) {
@@ -34,7 +37,6 @@ public class RDBPersistence {
 
             output.writeInt(count);
 
-            // Write each key, value and expiry time
             for (Map.Entry<String, RedisEntry> item : data.entrySet()) {
 
                 RedisEntry entry = item.getValue();
@@ -49,53 +51,130 @@ public class RDBPersistence {
             }
         }
 
-        // Replace old snapshot with new snapshot
-        File snapshot = new File(FILE_NAME);
+        // Get snapshot bytes
+        byte[] snapshotData = byteOutput.toByteArray();
 
-        if (!tempFile.renameTo(snapshot)) {
-            throw new IOException("Could not replace RDB snapshot");
+        // Calculate checksum
+        CRC32 crc = new CRC32();
+        crc.update(snapshotData);
+
+        long checksum = crc.getValue();
+
+        // Write snapshot and checksum to temporary file
+        try (DataOutputStream fileOutput =
+                     new DataOutputStream(
+                             new BufferedOutputStream(
+                                     new FileOutputStream(TEMP_FILE)))) {
+
+            fileOutput.write(snapshotData);
+            fileOutput.writeLong(checksum);
         }
+
+        // Replace previous snapshot
+        File tempFile = new File(TEMP_FILE);
+        File snapshotFile = new File(FILE_NAME);
+
+        if (!tempFile.renameTo(snapshotFile)) {
+            throw new IOException("Could not replace snapshot file");
+        }
+
+        System.out.println("Snapshot saved successfully.");
     }
+
+    // LOAD SNAPSHOT
     public void load(
-        Map<String, RedisEntry> storage
-) throws IOException {
+            ConcurrentHashMap<String, RedisEntry> storage
+    ) throws IOException {
 
-    File snapshot = new File(FILE_NAME);
+        File snapshotFile = new File(FILE_NAME);
 
-    if (!snapshot.exists()) {
-        System.out.println("No existing snapshot found.");
-        return;
-    }
-
-    try (DataInputStream input =
-                 new DataInputStream(
-                         new BufferedInputStream(
-                                 new FileInputStream(snapshot)))) {
-
-        String header = input.readUTF();
-
-        if (!"MINIREDIS_RDB".equals(header)) {
-            throw new IOException("Invalid snapshot file");
+        if (!snapshotFile.exists()) {
+            System.out.println("No existing snapshot found.");
+            return;
         }
 
-        int count = input.readInt();
+        byte[] fileData = java.nio.file.Files.readAllBytes(
+                snapshotFile.toPath()
+        );
 
-        if (count < 0 || count > 1_000_000) {
-            throw new IOException("Invalid snapshot entry count");
+        if (fileData.length < 8) {
+            throw new IOException("Snapshot file is too small");
         }
 
-        for (int i = 0; i < count; i++) {
+        // Separate snapshot data and stored checksum
+        int dataLength = fileData.length - 8;
 
-            String key = input.readUTF();
-            String value = input.readUTF();
-            long expiryTime = input.readLong();
+        byte[] snapshotData =
+                java.util.Arrays.copyOfRange(
+                        fileData, 0, dataLength
+                );
 
-            RedisEntry entry = new RedisEntry(value, expiryTime);
+        DataInputStream checksumInput =
+                new DataInputStream(
+                        new ByteArrayInputStream(
+                                fileData, dataLength, 8
+                        )
+                );
 
-            if (!entry.isExpired()) {
-                storage.put(key, entry);
+        long storedChecksum = checksumInput.readLong();
+
+        // Calculate checksum again
+        CRC32 crc = new CRC32();
+        crc.update(snapshotData);
+
+        if (crc.getValue() != storedChecksum) {
+            throw new IOException("Snapshot checksum mismatch");
+        }
+
+        // Checksum passed: now read snapshot data
+        ConcurrentHashMap<String, RedisEntry> loadedData =
+                new ConcurrentHashMap<>();
+
+        try (DataInputStream input =
+                     new DataInputStream(
+                             new ByteArrayInputStream(snapshotData))) {
+
+            String header = input.readUTF();
+
+            if (!HEADER.equals(header)) {
+                throw new IOException("Invalid snapshot header");
+            }
+
+            int count = input.readInt();
+
+            if (count < 0 || count > 1_000_000) {
+                throw new IOException("Invalid snapshot entry count");
+            }
+
+            for (int i = 0; i < count; i++) {
+
+                String key = input.readUTF();
+                String value = input.readUTF();
+                long expiryTime = input.readLong();
+
+                if (key.isEmpty() || expiryTime < -1) {
+                    throw new IOException("Invalid snapshot entry");
+                }
+
+                RedisEntry entry =
+                        new RedisEntry(value, expiryTime);
+
+                if (!entry.isExpired()) {
+
+                    if (loadedData.putIfAbsent(key, entry) != null) {
+                        throw new IOException("Duplicate key in snapshot");
+                    }
+                }
+            }
+
+            if (input.available() != 0) {
+                throw new IOException("Unexpected snapshot data");
             }
         }
+
+        // Restore only after successful validation
+        storage.putAll(loadedData);
+
+        System.out.println("Snapshot loaded successfully.");
     }
-}
 }
