@@ -3,6 +3,7 @@ package com.miniRedis.storage;
 
 import com.miniRedis.model.RedisEntry;
 
+import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class RedisStorage {
@@ -140,28 +141,17 @@ public class RedisStorage {
     });
 }
 // SAVE DATA
-public void saveToDisk() {
+public void saveToDisk() throws IOException {
 
     RDBPersistence persistence = new RDBPersistence();
-
-    try {
         persistence.save(storage);
-        System.out.println("Redis snapshot saved successfully.");
-    } catch (Exception e) {
-        System.out.println("Snapshot save failed: " + e.getMessage());
-    }
 }
 
 // LOAD DATA
-public void loadFromDisk() {
+public void loadFromDisk() throws IOException {
 
     RDBPersistence persistence = new RDBPersistence();
 
-    try {
-        persistence.load(storage);
-        System.out.println("Redis snapshot loaded successfully.");
-    } catch (Exception e) {
-        System.out.println("Snapshot load failed: " + e.getMessage());
-    }
+    persistence.load(storage);
 }
 }
